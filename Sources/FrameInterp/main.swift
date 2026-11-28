@@ -178,6 +178,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             Log.open()
             Log.write("FrameInterp 启动，日志：\(Log.path ?? "-")")
             Log.write("这台 Mac：\(App.machineInfo)")
+            SlowMemory.logStatus()
             buildMenus()
             makeWindow()
             bindModel()
@@ -1712,17 +1713,30 @@ app.run()
 /// slow30：普通补帧（30 → 60）就跟不上 → 下次一开始就用 720p；
 /// slowHi：只是高刷新率屏幕上 60 → 120 跟不上 → 下次看到 60 帧画面马上降，30 帧游戏还是 1080p
 @MainActor
+/// 记住"这台 Mac 1080p 补帧太慢"。按芯片、型号、系统版本记，2026-11-28 起还按 FrameInterp 版本记：
+/// 每个新版本都重新测一次再保存（旧版的判断可能是误判——2.6.0 之前补帧没跑起来也算"慢"——用户换了新版也一直被锁在 720p）
 enum SlowMemory {
     static let key = "slow1080.v1"
+    static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }
     private static var dict: [String: Any] {
-        guard let d = UserDefaults.standard.dictionary(forKey: key), d["machine"] as? String == App.machineInfo else { return [:] }
+        guard let d = UserDefaults.standard.dictionary(forKey: key), d["machine"] as? String == App.machineInfo,
+              d["app"] as? String == appVersion else { return [:] }
         return d
     }
     private static func set(_ k: String) {
         var d = dict
         d["machine"] = App.machineInfo
+        d["app"] = appVersion
         d[k] = true
         UserDefaults.standard.set(d, forKey: key)
+    }
+    /// 启动时记一行：有旧版本留下的记录就说明这次会重新测
+    static func logStatus() {
+        guard let d = UserDefaults.standard.dictionary(forKey: key) else { return }
+        let app = d["app"] as? String ?? "2.6.1 之前"
+        if d["machine"] as? String != App.machineInfo { Log.write("补帧速度记录是别的系统版本 / 机器留下的，这次重新测") }
+        else if app != appVersion { Log.write("补帧速度记录是 \(app) 留下的，新版本 \(appVersion) 重新测") }
+        else { Log.write("补帧速度记录（\(app)）：" + [(d["slow30"] as? Bool) == true ? "1080p 补帧慢，直接用 720p" : nil, (d["slowHi"] as? Bool) == true ? "60 → 120 跟不上" : nil].compactMap { $0 }.joined(separator: "，")) }
     }
     static var slow30: Bool {
         get { dict["slow30"] as? Bool ?? false }
