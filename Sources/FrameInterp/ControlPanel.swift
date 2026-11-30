@@ -772,12 +772,12 @@ struct StreamBlock: View {
         if native { return "用微软账号登录，直接连你的 Xbox 主机：画面直接进补帧，不经过网页、不抓屏。（开发中）" }
         if !model.screenAccess { return "串流要读取窗口画面，需要在系统设置里打开「录屏与系统录音」权限。" }
         switch tab {
-        case 0: return "在 FrameInterp 里打开 Xbox 远程游玩：玩自己的主机，或玩云游戏。被挡住也照常播放，手柄由 FrameInterp 转过去。（实验）"
+        case 0: return "打开 Xbox App、Greenlight 等串流 App，连上主机后点「连接」。（这个版本没带原生 Xbox 串流）"
         case 1: return "打开 PS Remote Play 或 chiaki-ng，连上主机后点「连接」。PS Remote Play 里画质选 1080p、帧率选「高」。"
         default: return L("从 Dolphin、PCSX2、RetroArch 等模拟器的窗口取画面补帧（2 倍）。手柄要在模拟器里打开后台输入。") + (Lang.english ? " " : "") + Emulator.refreshNote
         }
     }
-    private var missing: String { ["", "没发现 PS Remote Play / chiaki-ng 的窗口", "没发现模拟器的窗口"][tab] }
+    private var missing: String { ["没发现 Xbox 串流 App 的窗口", "没发现 PS Remote Play / chiaki-ng 的窗口", "没发现模拟器的窗口"][tab] }
 
     var body: some View {
         let first = found.first
@@ -798,15 +798,13 @@ struct StreamBlock: View {
                 XboxNativeRow(connect: { c in model.onSelect(.xbox(serverId: c.id, name: c.name)) })
                 #endif
             } else if model.screenAccess {
-                if tab == 0 {
-                    InsetRow(icon: "globe", title: "Xbox 网页（内嵌）", detail: "远程游玩 / 云游戏 · 登录、选游戏后点「开始补帧」")
-                }
+                // 2026-11-29：内嵌 Xbox 网页从界面上隐藏（有原生串流了；代码还在，FI_WEBXBOX 测试钩子还能打开）
                 if let f = first {
                     InsetRow(icon: tab == 2 ? "gamecontroller" : "macwindow", title: f.app,
                              detail: f.windowTitle.isEmpty ? f.size : "\(f.windowTitle) · \(f.size)") {
                         SmallButton(title: "连接") { model.onSelect(f.source) }
                     }
-                } else if tab != 0 {
+                } else {
                     InsetRow(icon: tab == 2 ? "gamecontroller" : "macwindow", title: missing, detail: "", on: false)
                 }
             }
@@ -818,8 +816,6 @@ struct StreamBlock: View {
                     #endif
                 } else if !model.screenAccess {
                     PillButton(title: "授权录屏", icon: "lock.open", filled: true) { openPicker(emulator: false) }
-                } else if tab == 0 {
-                    PillButton(title: "打开 Xbox 网页", icon: "globe", filled: true) { model.onWebXbox() }
                 } else if let f = first {
                     PillButton(title: "连接", icon: "bolt.fill", filled: true) { model.onSelect(f.source) }
                 } else {
@@ -840,7 +836,7 @@ struct StreamBlock: View {
         #endif
         if !model.screenAccess { return ("需要录屏权限", false) }
         if let f = first { return (f.app, true) }
-        return tab == 0 ? ("Xbox 网页可用", true) : ("未发现", false)
+        return ("未发现", false)
     }
 
     private func openPicker(emulator: Bool) {
@@ -1090,7 +1086,7 @@ struct WindowCard: View {
                 Text(option.windowTitle.isEmpty ? option.size : "\(option.windowTitle) · \(option.size)")
                     .font(.system(size: 11)).foregroundStyle(Theme.muted).lineLimit(1)
                 if option.unsupported {
-                    Text("浏览器里的网页版 Xbox 失去焦点会暂停：请改用「Xbox 网页」（内嵌）")
+                    Text("浏览器里的网页版 Xbox 失去焦点会暂停，暂不支持")
                         .font(.system(size: 10)).foregroundStyle(Theme.amber).lineLimit(2)
                 }
             }
@@ -1462,10 +1458,8 @@ struct SettingsPanel: View {
                     .padding(.top, 4)
                 OutlineButton(title: "换主机", icon: "wand.and.stars", color: Theme.ok) { model.onOpenWizard() }
                 Hint("配置已保存，换主机时再选一次")
-            } else {
-                OutlineButton(title: "选主机，一键配置", icon: "wand.and.stars", color: Theme.ok) { model.onOpenWizard() }
-                    .padding(.top, 4)
             }
+            // 2026-11-30 用户：设置里的「选主机，一键配置」删掉（首页采集卡块和菜单里还有）
     }
 
     /// 菜单里每档后面的说明：没有这一档 → 不支持；有但跑不满所选帧率 → 标最高帧率

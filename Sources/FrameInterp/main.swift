@@ -115,12 +115,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         let slowHi = hiCase && (SlowMemory.slowHi || snap.interpAvg > 16.5 || snap.displayed < Int(Double(snap.unique) * 1.6))
         slowSeconds = slow30 || slowHi ? slowSeconds + 1 : 0
         guard slowSeconds >= (slow30 ? 3 : 1), let cur = source else { return }
-        // 原生 Xbox 串流：重开输入会断开重连主机，先不自动降 720p（以后改成只重建补帧、不断开串流）
-        if case .xbox = cur {
-            if !slowSwitched { slowSwitched = true; Log.write("补帧偏慢（每帧 \(f1(snap.interpAvg))ms），原生串流不自动改 720p（会断开重连），可在高级里手动改") }
-            slowSeconds = 0
-            return
-        }
+        // 原生 Xbox 串流：2026-11-29 起只重建补帧器、串流不断开（reopenInterp），和其他输入一样自动降 720p
         slowSeconds = 0
         autoProc720 = true
         slowSwitched = true
@@ -128,7 +123,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         if slow30 { SlowMemory.slow30 = true } else { SlowMemory.slowHi = true }
         Log.write("补帧太慢（每帧 \(f1(snap.interpAvg))ms，游戏 \(snap.unique) → 显示 \(snap.displayed)\(slow30 ? "" : "，屏幕高刷新率")），自动改用 720p 补帧并记住（\(App.machineInfo)）")
         view?.flash("1080p 补帧太慢，自动改用 720p 补帧…")
-        Task { await switchTo(cur, force: true) }
+        reopenInterp(cur)
     }
 
     /// 芯片、型号、系统版本（写日志、报错时显示）
@@ -221,10 +216,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         }
         #if FI_XNATIVE
         XboxAccount.shared.restore()   // 原生 Xbox 串流（开发中）：钥匙串里有登录就自动登录
+        XboxKeyMap.shared.install()   // 原生串流的键盘映射（首页「串流设置」→「键盘映射」）
+        XboxKeyMap.shared.onToggle = { [weak self] on in self?.view?.flash(on ? "键盘映射：开（键盘当手柄）" : "键盘映射：关") }
         if ProcessInfo.processInfo.environment["FI_XLOGIN"] == "1" { XboxAccount.shared.signIn() }   // 测试：启动就申请登录码（截图看界面）
         if ProcessInfo.processInfo.environment["FI_XRTCTEST"] == "1" { XboxRTC.selfTest() }   // 测试：WebRTC 能不能用
         if ProcessInfo.processInfo.environment["FI_XRUMBLETEST"] == "1" { XboxRumbleTest.run() }   // 测试：震动包解析 + 手柄震一下
         if ProcessInfo.processInfo.environment["FI_SRTEST"] == "1" { SuperResTest.run() }   // 测试：AI 超分
+        if ProcessInfo.processInfo.environment["FI_KEYMAPTEST"] == "1" { XboxKeyMapTest.run() }   // 测试：键盘映射
         // 测试：Teredo 地址解析（RFC 4380 的例子：2001:0:4136:e378:8000:63bf:3fff:fdd2 → 192.0.2.45 端口 40000）
         if ProcessInfo.processInfo.environment["FI_TEREDOTEST"] == "1" {
             for c in ["candidate:1 1 UDP 2122260223 2001:0000:4136:e378:8000:63bf:3fff:fdd2 9002 typ host",
@@ -413,6 +411,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             #if FI_KEYPAD
             if MainActor.assumeIsolated({ KeyPad.shared.isMapped(e) }) { return e }   // 键盘当手柄开着：让给它
+            #endif
+            #if FI_XNATIVE
+            if MainActor.assumeIsolated({ XboxKeyMap.shared.isMapped(e) }) { return e }   // 原生串流的键盘映射：让给它
             #endif
             guard let self, e.modifierFlags.intersection([.command, .control, .option]).isEmpty,
                   !(NSApp.keyWindow?.firstResponder is NSText),
@@ -722,7 +723,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             item(m, "登录 Xbox 账号…", "person.crop.circle", #selector(xboxSignInAction))
         }
         #else
-        item(m, "Xbox 网页串流…", "globe", #selector(openWebXboxAction))
+        // 内嵌 Xbox 网页 2026-11-29 从界面上隐藏；网页开着时（测试钩子打开的）还能回去
         if webHost?.loaded == true { item(m, "回到 Xbox 网页", "arrow.uturn.backward", #selector(openWebXboxAction), key: "j") }
         #endif
         // 串流 App、模拟器的窗口
@@ -873,13 +874,23 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     }
 
     func applyIres(_ h: Int) {
+        // 2026-11-29：被记成"1080p 太慢"后，手动选「原分辨率」= 清掉记录、用 1080p 重新测（macOS 26 / M1 系列照旧只能 720p）
+        if h == 0, autoProc720, ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27, !App.isM1Family {
+            SlowMemory.clear()
+            autoProc720 = false; slowSwitched = false
+            Log.write("手动选了原分辨率：清掉\"补帧太慢\"的记录，用 1080p 重新测")
+            view?.flash("改回 1080p 补帧，重新测速度")
+            ires = h; model.ires = h; model.saveTuning(); updateMenuState()
+            if let s = source { reopenInterp(s) }
+            return
+        }
         guard h != ires else { return }
         ires = h
         model.ires = h
         model.saveTuning()
         updateMenuState()
         Log.write("补帧分辨率：\(h == 0 ? "原分辨率" : "\(h)p")")
-        if let s = source { Task { await switchTo(s, force: true) } }
+        if let s = source { reopenInterp(s) }
     }
 
 
@@ -1125,6 +1136,75 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         }
     }
 
+    /// 建补帧器 + 管线，并启动补帧（后台）。keepStream：原生 Xbox 串流只换补帧器，不动输入（不断开主机）
+    private func buildPipeline(_ s: Source, w: Int, h: Int, keepStream: Bool = false) -> (VTInterpolator, Pipeline)? {
+        guard let vt = VTInterpolator(width: w, height: h, procHeight: autoProc720 ? 720 : ires, unifiedHiRes: true, forceFormat: opts.pixfmt) else {
+            fail("创建补帧器失败（\(w)x\(h) 不支持？）"); return nil
+        }
+        var o = opts
+        o.interpOn = interpOn
+        let p = Pipeline(options: o, interp: vt, stats: stats)
+        interp = vt
+        pipeline = p
+        p.refreshMs = 1000.0 / Double(max(30, window?.screen?.maximumFramesPerSecond ?? NSScreen.main?.maximumFramesPerSecond ?? 60))
+        applyTuning()
+        view?.queue = p.queue
+        if let v = view { p.directOut = { [weak v] pb, t in v?.enqueueDirect(pb, arrivalMs: t) } }
+        if let v = view { p.directInterp = { [weak v] pb, t in v?.showInterpNow(pb, arrivalMs: t) ?? false } }
+        model.interpStatus = "正在启动补帧…"
+        if keepStream {
+            Log.write("只重建补帧器（串流不断开）：\(vt.describe)")
+        } else {
+            window?.title = "FrameInterp — \(s.label)"
+            model.hasInput = true
+            model.sourceW = w; model.sourceH = h
+            scaler?.sourceHeight = h
+            model.inputDetail = "\(w)×\(h)" + (vt.width != w ? "，补帧在 \(vt.width)×\(vt.height) 上做" : "")
+            Log.write("输入：\(s.label)  \(w)x\(h)\n\(vt.describe)")
+            view?.setMessage(nil)
+            view?.flash("正在启动补帧（几秒内）…")
+        }
+        vt.start { [weak self] vt in
+            MainActor.assumeIsolated {
+                guard let self, self.interp === vt else { return }
+                if let e = vt.startError {
+                    Log.write("⚠ 补帧不可用（补帧尺寸 \(vt.width)×\(vt.height)，\(App.machineInfo)）：\(e)")
+                    // 1080p 补帧不行：自动换 720p 再试一次（有的 Mac 只支持其中一种尺寸）
+                    if vt.height > 720, !self.autoProc720, let cur = self.source {
+                        self.autoProc720 = true
+                        Log.write("自动改用 720p 补帧再试")
+                        self.view?.flash("1080p 补帧不可用，自动改用 720p 补帧…")
+                        self.reopenInterp(cur)
+                        return
+                    }
+                    self.view?.flash("⚠ 补帧不可用，只显示原画面")
+                    self.model.interpStatus = "⚠ 补帧不可用（\(vt.width)×\(vt.height) 补帧在这台 Mac 上启动失败）\n\(App.machineInfo)\n"
+                        + "画面照常显示，只是不补帧。请把 设置 → 状态 →「打开日志文件夹」里最新的日志发给作者\n\(e)"
+                } else {
+                    Log.write("补帧就绪：startSession \(Int(vt.startMs))ms，预热 \(Int(vt.warmupMs))ms" + (self.autoProc720 ? "，用 720p 补帧" + self.proc720Reason : ""))
+                    self.view?.flash(self.autoProc720 ? "补帧就绪（这台 Mac 用 720p 补帧）" : "补帧就绪")
+                    self.model.interpStatus = "Apple 低延迟补帧 · 已就绪" + (self.autoProc720 ? self.proc720Reason : "")
+                }
+            }
+        }
+        return (vt, p)
+    }
+
+    /// 补帧尺寸变了（720p / 原分辨率）要重开补帧：原生 Xbox 串流只重建补帧器、串流不断开（重开输入会断开重连主机）；其他输入整个重开
+    func reopenInterp(_ cur: Source) {
+        #if FI_XNATIVE
+        if case .xbox = cur, let sess = xboxSession, source == cur {
+            if let old = interp { interp = nil; DispatchQueue.global().async { old.stop() } }
+            view?.queue = nil
+            pipeline = nil
+            guard let (_, p) = buildPipeline(cur, w: 1920, h: 1080, keepStream: true) else { return }
+            sess.onFrame = { pb, pts in p.handle(pb, pts: pts) }
+            return
+        }
+        #endif
+        Task { await switchTo(cur, force: true) }
+    }
+
     /// attempt：采集卡格式的第几个候选（打开后没有帧时自动往下换，见 Devices.candidates）
     func switchTo(_ s: Source?, force: Bool = false, attempt: Int = 0) async {
         if switching { return }
@@ -1272,8 +1352,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
                 view?.flash(e.shortTip)
             }
             if WindowCapture.isWebXbox(win) {
-                Log.write("⚠ 选的是浏览器里的网页版 Xbox 串流（失去焦点会暂停画面，建议改用内嵌的「Xbox 网页」）")
-                view?.flash("⚠ 浏览器里的网页版 Xbox 会因失去焦点暂停：请改用「Xbox 网页」（内嵌）")
+                Log.write("⚠ 选的是浏览器里的网页版 Xbox 串流（失去焦点会暂停画面）")
+                view?.flash("⚠ 浏览器里的网页版 Xbox 失去焦点会暂停画面，暂不支持")
             }
             (w, h) = (c.width, c.height)
             model.availableHeights = [1080]
@@ -1282,51 +1362,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         guard gen == generation else { return }
 
         // 2. 补帧器 + 管线
-        guard let vt = VTInterpolator(width: w, height: h, procHeight: autoProc720 ? 720 : ires, unifiedHiRes: true, forceFormat: opts.pixfmt) else {
-            return fail("创建补帧器失败（\(w)x\(h) 不支持？）")
-        }
-        var o = opts
-        o.interpOn = interpOn
-        let p = Pipeline(options: o, interp: vt, stats: stats)
-        interp = vt
-        pipeline = p
-        p.refreshMs = 1000.0 / Double(max(30, window?.screen?.maximumFramesPerSecond ?? NSScreen.main?.maximumFramesPerSecond ?? 60))
-        applyTuning()
-        view?.queue = p.queue
-        if let v = view { p.directOut = { [weak v] pb, t in v?.enqueueDirect(pb, arrivalMs: t) } }
-        if let v = view { p.directInterp = { [weak v] pb, t in v?.showInterpNow(pb, arrivalMs: t) ?? false } }
-        window?.title = "FrameInterp — \(s.label)"
-        model.hasInput = true
-        model.sourceW = w; model.sourceH = h
-        scaler?.sourceHeight = h
-        model.inputDetail = "\(w)×\(h)" + (vt.width != w ? "，补帧在 \(vt.width)×\(vt.height) 上做" : "")
-        model.interpStatus = "正在启动补帧…"
-        Log.write("输入：\(s.label)  \(w)x\(h)\n\(vt.describe)")
-        view?.setMessage(nil)
-        view?.flash("正在启动补帧（几秒内）…")
-        vt.start { [weak self] vt in
-            MainActor.assumeIsolated {
-                guard let self, self.interp === vt else { return }
-                if let e = vt.startError {
-                    Log.write("⚠ 补帧不可用（补帧尺寸 \(vt.width)×\(vt.height)，\(App.machineInfo)）：\(e)")
-                    // 1080p 补帧不行：自动换 720p 再试一次（有的 Mac 只支持其中一种尺寸）
-                    if vt.height > 720, !self.autoProc720, let cur = self.source {
-                        self.autoProc720 = true
-                        Log.write("自动改用 720p 补帧再试")
-                        self.view?.flash("1080p 补帧不可用，自动改用 720p 补帧…")
-                        Task { await self.switchTo(cur, force: true) }
-                        return
-                    }
-                    self.view?.flash("⚠ 补帧不可用，只显示原画面")
-                    self.model.interpStatus = "⚠ 补帧不可用（\(vt.width)×\(vt.height) 补帧在这台 Mac 上启动失败）\n\(App.machineInfo)\n"
-                        + "画面照常显示，只是不补帧。请把 设置 → 状态 →「打开日志文件夹」里最新的日志发给作者\n\(e)"
-                } else {
-                    Log.write("补帧就绪：startSession \(Int(vt.startMs))ms，预热 \(Int(vt.warmupMs))ms" + (self.autoProc720 ? "，用 720p 补帧" + self.proc720Reason : ""))
-                    self.view?.flash(self.autoProc720 ? "补帧就绪（这台 Mac 用 720p 补帧）" : "补帧就绪")
-                    self.model.interpStatus = "Apple 低延迟补帧 · 已就绪" + (self.autoProc720 ? self.proc720Reason : "")
-                }
-            }
-        }
+        guard let (vt, p) = buildPipeline(s, w: w, h: h) else { return }
 
         // 3. 开始采集（不等补帧就绪：先显示原画面）
         switch s {
@@ -1476,7 +1512,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         // 选了输入设备就用它（拔掉了就退回自动）；自动 = 和采集卡配对的那个，找不到不会用麦克风代替
         let chosen = model.audioInID.isEmpty ? nil : Devices.audio().first { $0.uniqueID == model.audioInID }
         guard let a = chosen ?? Devices.pickAudio(opts.audioDevice, video: video) else {
-            Log.write("⚠ 没找到和采集卡配对的音频设备（不会用麦克风代替）")
+            Log.write("⚠ 没找到和采集卡配对的音频设备（不会用麦克风代替）。设备列表：\n  " + Devices.describeAudio(video: video))
             view?.flash("⚠ 没找到采集卡的音频设备，可在设置里手动选音频输入")
             return
         }
@@ -1488,6 +1524,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             try p.start(device: a)
             audio = p
             model.audioInActual = a.localizedName
+            if chosen == nil, opts.audioDevice == nil { Log.write("音频自动配对：\(video.localizedName) ↔ \(a.localizedName)（声卡型号 \(a.modelID)）") }
             Log.write("音频直通：\(a.localizedName) → \(p.outputUID.flatMap { u in model.audioOutputs.first { $0.id == u }?.name } ?? "系统默认输出")")
             model.inputDetail += "\n声音：\(a.localizedName)"
         } catch { Log.write("⚠ 音频直通失败：\(error)") }
@@ -1738,6 +1775,7 @@ enum SlowMemory {
         else if app != appVersion { Log.write("补帧速度记录是 \(app) 留下的，新版本 \(appVersion) 重新测") }
         else { Log.write("补帧速度记录（\(app)）：" + [(d["slow30"] as? Bool) == true ? "1080p 补帧慢，直接用 720p" : nil, (d["slowHi"] as? Bool) == true ? "60 → 120 跟不上" : nil].compactMap { $0 }.joined(separator: "，")) }
     }
+    static func clear() { UserDefaults.standard.removeObject(forKey: key) }
     static var slow30: Bool {
         get { dict["slow30"] as? Bool ?? false }
         set { if newValue { set("slow30") } }

@@ -172,6 +172,7 @@ final class XboxStreamSession: NSObject {
         stopped = true
         timers.forEach { $0.invalidate() }; timers = []
         input.stop()
+        XboxKeyMap.shared.streaming = false
         rumble.stop()
         videoTrack?.remove(sink); videoTrack = nil
         pc?.close(); pc = nil
@@ -499,6 +500,7 @@ final class XboxStreamSession: NSObject {
                 send("control", ["message": "gamepadChanged", "gamepadIndex": 0, "wasAdded": true])
                 send("control", ["message": "videoKeyframeRequested", "ifrRequested": true])
                 input.start()
+                XboxKeyMap.shared.streaming = true
                 sendConfig()
             case "TransactionStart", "Message":
                 let target = m["target"] as? String ?? ""
@@ -821,7 +823,15 @@ final class XboxInput: @unchecked Sendable {
                 home.preferredSystemGestureState = .disabled
                 Log.write("原生串流：手柄 Xbox 键交给主机（关掉 macOS 的系统手势）")
             }
-            frame = XboxInput.encodePad(g)
+            var v = XboxInput.padValues(g)
+            if let k = XboxKeyMap.shared.state() {   // 键盘映射开着：和手柄合并（按键取或，摇杆键盘优先，扳机取大）
+                v.mask |= k.mask
+                for i in 0..<4 where k.axes[i] != 0 { v.axes[i] = k.axes[i] }
+                v.lt = max(v.lt, k.lt); v.rt = max(v.rt, k.rt)
+            }
+            frame = XboxInput.encode(mask: v.mask, axes: v.axes, lt: v.lt, rt: v.rt)
+        } else if let k = XboxKeyMap.shared.state() {
+            frame = XboxInput.encode(mask: k.mask, axes: k.axes, lt: k.lt, rt: k.rt)
         } else {
             if hadPad { hadPad = false; Log.write("原生串流：手柄断开了，改发空手柄状态") }
             frame = XboxInput.neutralPad
@@ -874,6 +884,12 @@ final class XboxInput: @unchecked Sendable {
 
     /// 一个手柄 23 字节：编号、按键位、四个摇杆轴（Int16，y 向上为正）、两个扳机（UInt16）、两个 UInt32 的 1
     @MainActor static func encodePad(_ g: GCExtendedGamepad, index: UInt8 = 0) -> [UInt8] {
+        let v = padValues(g)
+        return encode(mask: v.mask, axes: v.axes, lt: v.lt, rt: v.rt, index: index)
+    }
+
+    /// 实体手柄现在的状态：按键位、四个摇杆轴（-1～1，Y 向上为正）、两个扳机（0～1）
+    @MainActor static func padValues(_ g: GCExtendedGamepad) -> (mask: UInt16, axes: [Float], lt: Float, rt: Float) {
         var mask: UInt16 = 0
         func on(_ b: GCControllerButtonInput?, _ bit: UInt16) { if (b?.value ?? 0) > 0.1 { mask |= bit } }
         on(g.buttonHome, 2); on(g.buttonMenu, 4); on(g.buttonOptions, 8)
@@ -882,15 +898,20 @@ final class XboxInput: @unchecked Sendable {
         on(g.leftShoulder, 4096); on(g.rightShoulder, 8192); on(g.leftThumbstickButton, 16384); on(g.rightThumbstickButton, 32768)
         // 视图 + 菜单一起按 = Xbox 键（和参考客户端一样）
         if mask & 4 != 0 && mask & 8 != 0 { mask &= ~12; mask |= 2 }
+        return (mask, [g.leftThumbstick.xAxis.value, g.leftThumbstick.yAxis.value, g.rightThumbstick.xAxis.value, g.rightThumbstick.yAxis.value],
+                g.leftTrigger.value, g.rightTrigger.value)
+    }
+
+    /// 一个手柄 23 字节
+    static func encode(mask: UInt16, axes: [Float], lt: Float, rt: Float, index: UInt8 = 0) -> [UInt8] {
         func axis(_ v: Float) -> Int16 { Int16(max(-32767, min(32767, v * 32767))) }
         func trig(_ v: Float) -> UInt16 { UInt16(max(0, min(65535, v * 65535))) }
         var p: [UInt8] = [index]
         p.append(contentsOf: [UInt8(mask & 255), UInt8(mask >> 8)])
-        for a in [axis(g.leftThumbstick.xAxis.value), axis(g.leftThumbstick.yAxis.value),
-                  axis(g.rightThumbstick.xAxis.value), axis(g.rightThumbstick.yAxis.value)] {
-            let u = UInt16(bitPattern: a); p.append(contentsOf: [UInt8(u & 255), UInt8(u >> 8)])
+        for a in axes.prefix(4) {
+            let u = UInt16(bitPattern: axis(a)); p.append(contentsOf: [UInt8(u & 255), UInt8(u >> 8)])
         }
-        for t in [trig(g.leftTrigger.value), trig(g.rightTrigger.value)] { p.append(contentsOf: [UInt8(t & 255), UInt8(t >> 8)]) }
+        for t in [trig(lt), trig(rt)] { p.append(contentsOf: [UInt8(t & 255), UInt8(t >> 8)]) }
         p.append(contentsOf: le32(1))             // 实体手柄
         p.append(contentsOf: [0, 0, 0, 1])        // 参考客户端这里是大端的 1
         return p

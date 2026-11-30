@@ -341,7 +341,7 @@ struct XboxNativeRow: View {
                     .help("Xbox 串流设置")
                     .popover(isPresented: $showSettings, arrowEdge: .bottom) { XboxSettingsPopover(acc: acc) }
                     .onAppear {   // 测试：FI_XPOPOVER=1 启动后自动打开齿轮设置（截图看界面）
-                        if ProcessInfo.processInfo.environment["FI_XPOPOVER"] == "1" {
+                        if ["1", "keymap"].contains(ProcessInfo.processInfo.environment["FI_XPOPOVER"] ?? "") {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { showSettings = true }
                         }
                     }
@@ -366,7 +366,11 @@ struct XboxNativeRow: View {
 struct XboxSettingsPopover: View {
     @ObservedObject var acc: XboxAccount
     @State private var res = XboxQuality.height
+    @State private var keyMap = ProcessInfo.processInfo.environment["FI_XPOPOVER"] == "keymap"   // 第二页：键盘映射
     var body: some View {
+        if keyMap { PadPanel(back: { keyMap = false }) } else { settings }
+    }
+    private var settings: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Xbox 串流设置").font(.system(size: 13, weight: .bold))
             VStack(alignment: .leading, spacing: 6) {
@@ -388,6 +392,8 @@ struct XboxSettingsPopover: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             XboxSRField()
+            Theme.border.frame(height: 1)
+            KeyMapEntry { keyMap = true }
             Theme.border.frame(height: 1)
             AWDLField()
             Theme.border.frame(height: 1)
@@ -412,6 +418,28 @@ struct XboxQualityField: View {
                 res = [720, 1080, 1440][i]; XboxQuality.height = res
             }
         }
+    }
+}
+
+/// 「串流设置」里进键盘映射页的一行
+struct KeyMapEntry: View {
+    @ObservedObject var km = XboxKeyMap.shared
+    let open: () -> Void
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Image(systemName: "gamecontroller").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("手柄：按键测试 · 键盘映射").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
+                    Text(km.enabled ? "键盘映射开着 · 串流中按 \(km.key(for: .toggle).map { KeyNames.name($0) } ?? "开关键") 开 / 关" : "键盘映射关着 · 测试手柄的键和震动")
+                        .font(.system(size: 11)).foregroundStyle(km.enabled ? Theme.ok : Theme.muted)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.faint)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

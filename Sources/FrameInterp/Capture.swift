@@ -111,7 +111,8 @@ enum Devices {
             for f in d.formats { print("    \(describe(f))") }
         }
         print("== 音频设备 ==")
-        for d in audio() { print("• \(d.localizedName)  id=\(d.uniqueID)") }
+        for d in audio() { print("• \(d.localizedName)  厂商=\(d.manufacturer)  型号=\(d.modelID)  id=\(d.uniqueID)") }
+        for v in video() where !isCamera(v) { print("采集卡「\(v.localizedName)」（型号 \(v.modelID)）自动配对的声音：\(pickAudio(nil, video: v)?.localizedName ?? "没找到")") }
     }
 
     static func pickVideo(_ name: String?) -> AVCaptureDevice? {
@@ -146,7 +147,38 @@ enum Devices {
             guard parts.count >= 3, parts[0].contains("usbaudio") else { return false }
             return parts[2] == vn || (!v.manufacturer.isEmpty && parts[1] == v.manufacturer.lowercased() && parts[2].contains(vn))
         }) { return a }
+        // 3. 2026-11-29 加（圆刚 GC553G2 用户没声音，名字对不上）：USB 的 VendorID / ProductID 一样（UVC 视频的 modelID 是
+        //    "UVC Camera VendorID_x ProductID_y"，有的 USB 声卡的 modelID 也带这两个数）
+        if let (vv, vp) = usbIDs(v.modelID),
+           let a = candidates.first(where: { usbIDs($0.modelID).map { $0 == vv && $1 == vp } ?? false }) { return a }
+        // 4. 同一个厂商（非苹果）的 USB 声卡只有一个
+        if !v.manufacturer.isEmpty {
+            let same = candidates.filter { $0.manufacturer.lowercased() == v.manufacturer.lowercased() && $0.uniqueID.lowercased().contains("usbaudio") }
+            if same.count == 1 { return same[0] }
+        }
+        // 5. 名字像采集卡的声卡只有一个（AVerMedia / Live Gamer / Elgato / Genki / Capture / HDMI…）
+        let words = ["avermedia", "live gamer", "elgato", "genki", "shadowcast", "capture", "hdmi", "cam link", "uvc", "usb video", "gc5", "gc3"]
+        let like = candidates.filter { a in words.contains { a.localizedName.lowercased().contains($0) || a.manufacturer.lowercased().contains($0) } }
+        if like.count == 1 { return like[0] }
         return nil
+    }
+
+    /// 从 modelID 里取 USB 厂商 / 产品号（"UVC Camera VendorID_1994 ProductID_1361" 这种）
+    static func usbIDs(_ s: String) -> (Int, Int)? {
+        func num(_ key: String) -> Int? {
+            guard let r = s.range(of: key) else { return nil }
+            return Int(s[r.upperBound...].prefix { $0.isNumber })
+        }
+        guard let v = num("VendorID_"), let p = num("ProductID_") else { return nil }
+        return (v, p)
+    }
+
+    /// 写日志用：这台 Mac 的音频输入设备（名字、厂商、型号、ID），自动配对失败时方便看用户的声卡叫什么
+    static func describeAudio(video: AVCaptureDevice?) -> String {
+        var lines: [String] = []
+        if let v = video { lines.append("视频：\(v.localizedName) · 厂商 \(v.manufacturer) · 型号 \(v.modelID) · ID \(v.uniqueID)") }
+        for a in audio() { lines.append("声音：\(a.localizedName) · 厂商 \(a.manufacturer) · 型号 \(a.modelID) · ID \(a.uniqueID)") }
+        return lines.joined(separator: "\n  ")
     }
 
     /// 按顺序可以试的格式：先是按 fps / height 选的那个，然后同分辨率的其他格式、同分辨率降到 30 帧、再降分辨率。

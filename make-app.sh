@@ -43,6 +43,8 @@ if [ ! -f build-assets/AppIcon.icns ] || [ tools/make-icon.swift -nt build-asset
   iconutil -c icns build-assets/AppIcon.iconset -o build-assets/AppIcon.icns
 fi
 cp build-assets/AppIcon.icns $APP/Contents/Resources/AppIcon.icns
+# 键盘映射 / 按键测试用的手柄正面图（xbox.com 官方产品图抠掉背景；不进 git，没有就用程序里画的）
+if [ -f Vendor/xbox-controller.png ]; then cp Vendor/xbox-controller.png $APP/Contents/Resources/xbox-controller.png; fi
 cat > $APP/Contents/Info.plist <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,7 +56,7 @@ cat > $APP/Contents/Info.plist <<'PLIST'
     <key>CFBundleDisplayName</key><string>FrameInterp</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleShortVersionString</key><string>2.6.1</string>
+    <key>CFBundleShortVersionString</key><string>2.6.2</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSHighResolutionCapable</key><true/>
