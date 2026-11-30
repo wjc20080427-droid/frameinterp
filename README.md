@@ -14,7 +14,8 @@ result on your Mac's screen. Audio from the capture card is passed straight thro
 
 - **30 → 60 fps** with Apple's `VTLowLatencyFrameInterpolation` (runs on the Media Engine / Neural Engine, about 18 ms per frame on an M2).
 - **Capture cards**: any USB (UVC) capture card that macOS sees as a camera — Genki ShadowCast, Elgato, AVerMedia, MS2109-based cards… 1080p / 2K / 4K, 60 / 120 fps, automatic fallback when USB bandwidth is not enough.
-- **Native Xbox streaming (experimental)**: sign in with your Microsoft account, pick your Xbox from the list and stream it straight into FrameInterp — no capture card, no browser. Works best on the same network as the console (up to 1440p60); over the internet the console picks the resolution from your bandwidth. On Wi-Fi, macOS AWDL (AirDrop / Handoff) can cause periodic short stutters; a wired connection avoids it.
+- **Native Xbox streaming (experimental)**: sign in with your Microsoft account, pick your Xbox from the list and stream it straight into FrameInterp — no capture card, no browser. Works best on the same network as the console (up to 1440p60); over the internet the console picks the resolution from your bandwidth, and 720p streams are upscaled to 1080p with Apple's AI super resolution. Controller rumble works, and the Xbox button goes to the console. On Wi-Fi, macOS AWDL (AirDrop / Handoff) can cause periodic short stutters: use a wired connection, or turn AWDL off with one click in Stream Settings (asks for your Mac password; restored with one click or on restart).
+- **Controller test & keyboard mapping** (Stream Settings → Controller): check that your controller is connected and every button, stick and trigger works, test rumble, and map keyboard keys to controller buttons for native Xbox streaming (click a button on the controller picture to change its key).
 - **Streaming windows**: PS Remote Play, Moonlight, Chiaki and similar apps, captured at their native pixels. Windows in a separate full-screen Space are supported.
 - **Emulator windows**: Dolphin, PCSX2, DuckStation, PPSSPP, RetroArch, RPCS3 and other Mac emulators are recognized, with a list of the settings to change in each (background input, pause on focus loss). Use a controller: keyboard and mouse go to FrameInterp. A 60 fps game needs a 120 Hz screen to reach 120 fps.
 - **Subtitle & HUD guard**: subtitles and HUD elements that stay still are copied from the real frame, so they don't shimmer or warp in interpolated frames.
@@ -36,7 +37,7 @@ result on your Mac's screen. Audio from the capture card is passed straight thro
 
 - **Web-based Xbox streaming (xbox.com/play in a browser).** The web page pauses as soon as the browser loses
   focus. Use the built-in native Xbox streaming instead.
-- Controller rumble in native Xbox streaming.
+- Higher bitrate / resolution for native Xbox streaming over the internet (in development; on the same network it already reaches 1440p60).
 - HDR capture (turn HDR off on the console).
 
 ## Install
@@ -59,6 +60,7 @@ Shortcuts: `Space` interpolation on/off · `F` full screen · `⌘,` settings ·
 Tips:
 - Turn **HDR off** on the console; capture cards don't support it and the picture looks washed out.
 - Interpolation works at 1080p at most (720p on macOS 26). Capturing at 2K / 4K only helps when interpolation is off.
+- No sound from the capture card? Pick its audio device by hand in Settings → Input → Audio input.
 - Logs are in `~/Library/Logs/FrameInterp/`. Please attach the latest one when reporting a problem.
 
 ## Build from source
@@ -72,6 +74,7 @@ swift build -c release          # binary: .build/release/FrameInterp
 Native Xbox streaming needs the WebRTC framework (a community build of Google WebRTC, BSD license), which is not
 in the repository. Run `tools/fetch-webrtc.sh` once to download it into `Vendor/` and verify its checksum;
 `./make-app.sh` then builds with native streaming. Without it, the app is built without native streaming.
+The controller picture used by release builds (`Vendor/xbox-controller.png`) is not in the repository either; builds without it draw a simple controller instead.
 
 Requires Xcode 26 / Swift 6 toolchain on macOS 26+. Useful command-line flags for development:
 

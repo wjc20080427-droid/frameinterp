@@ -184,3 +184,48 @@ AVCaptureSession（1080p60，非 MJPEG 优先，输出 420v）
 实测（.build/tools/occ 实验）：不透明盖住 / 透明背景但内容不透明 / 系统全屏 / 留 1 像素缝 → 都判不可见；盖它的窗口 alphaValue 0.995 → 仍判可见。
 做法：输入是窗口时 alphaValue = 0.995；全屏改为当前桌面铺满（FIWindow 允许盖住菜单栏位置，presentationOptions 自动隐藏菜单栏 / 程序坞）。
 验证：替身"串流窗口"被完全盖住 25 秒，一直判可见、每秒 60 帧；FrameInterp 采集它稳定 57 帧。
+
+## 原生 Xbox 串流（2026-11-27～30，2.6.0～2.6.2）
+
+不经过浏览器、不抓屏：自己实现 Xbox 远程游玩的登录和信令，WebRTC 收到的画面直接进补帧管线。协议参考 MIT 许可的 xbox-xcloud-player（只参考接口和数据格式，代码自己写）。
+
+**登录**（`XboxAccount.swift`）：微软设备码登录（Xbox 官方应用的公开客户端 ID）→ Xbox Live 用户令牌 → XSTS（两个 RP：xboxlive.com、gssv）→ 串流服务登录（xhome）拿 gsToken 和服务器地址 → `/v6/servers/home` 列主机。
+刷新令牌存 `~/Library/Application Support/FrameInterp/xbox-login`（权限 600），**不存钥匙串**：自签证书没有团队 ID，每次编译钥匙串都要重新"允许访问"，启动会卡住。
+
+**会话**（`XboxStream.swift`）：`/v5/sessions/home/play` 开会话 → 轮询 `/state` 到 Provisioned → WebRTC offer（H.264 优先）→ `/sdp`、`/ice` 交换（结果在 `exchangeResponse` 里）→ 每 30 秒 `/keepalive`。
+四个数据通道：input（二进制）、control、message、chat。message 通道握手完成后发 authorizationRequest、gamepadChanged、videoKeyframeRequested。
+
+**输入包**：14 字节包头 + 视频帧信息（每帧一条，主机拿来算延迟）+ 手柄状态（每个手柄 23 字节：编号、按键位、四个摇杆轴 Int16 且 Y 向上为正、两个扳机 UInt16、两个 UInt32 的 1）。
+坑：最早手柄状态只跟着视频帧信息一起发——主机一停发画面，我们就一个输入包都不发，主机收不到输入也不发画面，互相等，60 秒后以 `KickForNoClientConnection` 断开。现在手柄状态每 16ms 都发，没手柄时发空状态。
+主机发过来的 input 包：类型 16 是画面尺寸；类型 128 是震动（手柄号、左右马达、左右扳机 0～100、持续 / 延迟毫秒、重复次数），用 CoreHaptics 驱动（`XboxRumble.swift`），每个马达一个长播放器、只改强度。
+
+**WebRTC**：stasel/WebRTC 社区编译的 Google WebRTC M158（`Vendor/`，不进 git，`tools/fetch-webrtc.sh` 下载并核对校验和）。
+- `RTCVideoTrack` 包装对象要一直持有，释放时会把接收器摘掉（解码正常但一帧都收不到）。
+- 画面时间戳用 RTP（90kHz，展开 32 位回绕）；WebRTC 的 timeStampNs 不是真实帧间隔，补帧会一直判断"不用补"。
+- 平滑缓冲：偏差 = 到达时间 − 主机时间，取 3 秒最小值当基准 + 95% 分位余量（3～25ms），按主机节奏交帧。
+- 主机给的 Teredo 地址（2001:0::/32）里有主机公网 IPv4 和端口，解出来当额外的直连候选。
+
+**卡顿和码率**：
+- Wi-Fi 下每 ~0.52 秒卡 ~100ms，是 macOS 的 AWDL（隔空投送 / 接力）周期切频道；关掉 awdl0 后抖动 95% 分位 80 → 14ms。客户端挡不住，做了一键关 / 恢复（AppleScript 管理员权限，用户自己输密码）。
+- 同一局域网码率会自己涨到 20～30 Mbps、2560×1440 60 帧；走公网时主机常降到 720p。SDP 里的码率提示没用；XboxPad 靠运行中一直发 REMB 推码率，Google WebRTC 的 ObjC 接口发不了，要自己改编 WebRTC（要完整 Xcode + 几十 GB 源码），暂不做。
+- 主机发 720p 时用 Apple 的 `VTLowLatencySuperResolutionScaler` 超分到 1080p（`SuperRes.swift`）。实测限制：输入最大 1280×1280，1280×720 只能 ×1.5；只收 420v（420f 报 -19730）；M2 单独测每帧 2.9ms，串流时约 7ms。普通版 `VTSuperResolutionScaler` 只有 ×4 而且要先下载模型，不用。
+- 主机长时间开着、多次连接中断后，可能连上只发声音不发画面（换一台主机正常），是主机自己的状态问题。
+
+## 补帧速度记录和补帧器重建（2026-11-28～29）
+
+- "1080p 补帧太慢"的记录（`slow1080.v1`）按机器 + 系统版本 + **FrameInterp 版本**记：每个新版本重新测（旧版可能误判，用户换了新版还一直锁在 720p）；手动选「原分辨率」也会清掉记录重新测。
+- 补帧尺寸要变时用 `reopenInterp`：原生 Xbox 串流只重建补帧器和管线（`buildPipeline(keepStream:)`），串流不断开；其他输入整个重开。
+
+## 手柄页：按键测试 + 键盘映射（2026-11-29～30）
+
+- 「串流设置」→「手柄」，两个标签共用一张手柄正面图（`PadPanel.swift`）。图不在仓库里（`Vendor/xbox-controller.png`，打包时拷进 Resources），没有时用代码画的 `PadDiagram`。按钮在图上的位置在 `photoSpots`。
+- 按键测试直接读 GameController：LB / RB 和摇杆按下（L3 / R3）是开关量，整个亮；LT / RT 是线性的，按深度填充；摇杆推动只移动光点。
+- 键盘映射（`XboxKeyMap.swift`）只在原生串流进行中生效，和实体手柄合并（按键取或、摇杆键盘优先、扳机取大）。开着时被映射的键不再触发 FrameInterp 的快捷键。
+- 测试不要用系统级模拟按键（CGEvent），会发到最前面的别的 App；用程序内造 NSEvent 交给 `handle()`（`FI_KEYMAPTEST=1`）。
+- macOS 默认把手柄 Xbox 键当系统手势（打开「游戏」App），串流时把 `buttonHome.preferredSystemGestureState` 设成 disabled，断开时恢复。
+
+## 打包的坑（2026-11-27）
+
+- 桌面开了 iCloud 同步时系统会给 .app / .framework 加 Finder 信息，codesign 报 "detritus"：make-app.sh 先在临时目录拼 app、签名再拷回。
+- 本机自签证书「FrameInterp Local Signing」让签名固定，重新编译后录屏权限不丢。
+- 测试前后用 `defaults export / import` 备份恢复设置；import 不会删掉备份里没有的键，测试写进去的键要手动删。
