@@ -1,7 +1,7 @@
 {
-  "version": "2.6.3",
-  "notes_zh": "启动时自动检查新版本（国内走 jsDelivr，可从夸克网盘下载）；设置 → 状态里新增「复制诊断信息」，反馈问题时直接粘贴；设置面板最下面不再被工具栏挡住。",
-  "notes_en": "Checks for new versions at launch; new \"Copy Diagnostics\" button in Settings → Status for reporting problems; the bottom of the settings panel is no longer hidden by the toolbar.",
+  "version": "2.6.4",
+  "notes_zh": "补帧尺寸改成先问系统：较新的 macOS 27（27.2 起）用 1080p 补帧，较早的 27.x 直接用 720p，不再先试 1080p 等 10 秒；提示里写清楚原因。",
+  "notes_en": "Interpolation size now comes from macOS itself: recent macOS 27 (27.2+) uses 1080p, older 27.x goes straight to 720p instead of trying 1080p and waiting 10 seconds; the reason is shown.",
   "github": "https://github.com/wjc20080427-droid/frameinterp/releases/latest",
   "domestic": "https://pan.quark.cn/s/3f8d7fd11cee"
 }

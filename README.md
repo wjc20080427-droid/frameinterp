@@ -30,7 +30,7 @@ result on your Mac's screen. Audio from the capture card is passed straight thro
 - A Mac with Apple Silicon (M1 or later). Intel Macs are not supported.
 - **macOS 26 or later.**
   - On **macOS 26**, Apple's low-latency interpolation only accepts up to 1280×720, so FrameInterp interpolates at 720p.
-  - On **macOS 27**, interpolation runs at 1080p.
+  - On **recent macOS 27** (27.2 or later), interpolation runs at 1080p. FrameInterp asks macOS for the largest supported size; older 27.x versions fall back to 720p.
 - A USB capture card (USB 3 recommended), or a streaming app window.
 
 ### Not supported (yet)

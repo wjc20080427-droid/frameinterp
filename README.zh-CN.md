@@ -30,7 +30,7 @@ FrameInterp 从 USB 采集卡（或串流 App 的窗口）取画面，去掉重�
 - Apple 芯片的 Mac（M1 及以后），不支持 Intel Mac。
 - **macOS 26 或更新**。
   - **macOS 26**：Apple 低延迟补帧最多处理 1280×720，所以用 720p 补帧。
-  - **macOS 27**：用 1080p 补帧。
+  - **较新的 macOS 27**（27.2 起）：用 1080p 补帧。FrameInterp 会向系统查询能补的最大尺寸，较早的 27.x 自动用 720p。
 - USB 采集卡（建议 USB 3 接口），或串流 App 的窗口。
 
 ### 暂不支持

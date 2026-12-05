@@ -1,7 +1,39 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import ObjectiveC
 import VideoToolbox
+
+/// 系统支持的最大补帧尺寸（2026-12-05）。macOS 27 起 Apple 加了查询接口
+/// +[VTLowLatencyFrameInterpolationConfiguration maximumDimensionForSpatialScaleFactor:] / maximumPixelCountForSpatialScaleFactor:
+/// （返回 NSInteger）。用户反馈 M3 Pro 要到 macOS 27.2.1 才能 1080p 补帧；本机 M2 / 27.2.1 报 1920 / 2073600（正好 1080p）。
+/// 有开源项目发现 27.0 的设备上这两个方法其实不存在，所以先用 responds(to:) 查，再从运行时调（命令行工具只能用 26.x SDK 编，头文件里没有它们）。
+/// 没有这个查询（macOS 26 或较早的 27.x）时当作只能 720p。FI_FAKELIMIT=none / 720 模拟没有查询 / 只报 720p。
+enum InterpLimit {
+    /// (最大边长, 最大像素数)；nil = 系统没提供查询
+    static let probe: (dim: Int, pixels: Int)? = {
+        switch ProcessInfo.processInfo.environment["FI_FAKELIMIT"] {
+        case "none": return nil
+        case "720": return (1280, 1280 * 720)
+        default: break
+        }
+        let cls: AnyClass = VTLowLatencyFrameInterpolationConfiguration.self
+        typealias Fn = @convention(c) (AnyClass, Selector, Int) -> Int
+        func call(_ name: String) -> Int? {
+            let sel = NSSelectorFromString(name)
+            guard (cls as AnyObject).responds(to: sel), let m = class_getClassMethod(cls, sel) else { return nil }
+            return unsafeBitCast(method_getImplementation(m), to: Fn.self)(cls, sel, 1)   // 1 = 不同时放大
+        }
+        guard let d = call("maximumDimensionForSpatialScaleFactor:"), let p = call("maximumPixelCountForSpatialScaleFactor:"), d > 0, p > 0 else { return nil }
+        return (d, p)
+    }()
+    /// true = 能 1080p，false = 系统说不能，nil = 不知道（没有查询）
+    static var allows1080: Bool? { probe.map { $0.dim >= 1920 && $0.pixels >= 1920 * 1080 } }
+    static var describe: String {
+        guard let p = probe else { return "系统没提供查询（macOS 26 或较早的 27.x），按 720p" }
+        return "系统报告最大边 \(p.dim)、最多 \(p.pixels) 像素（\(allows1080 == true ? "能 1080p" : "不到 1080p")）"
+    }
+}
 
 /// 一个唯一帧：已经拷进我们自己的缓冲池（不是 AVFoundation 的采集缓冲）
 struct UniqueFrame {

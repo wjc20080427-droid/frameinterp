@@ -79,16 +79,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     /// 27 才放宽到 1080p。用户反馈的两台（M2 26.6、M4 26.5.2）都是 26.x。所以 26.x 上一开始就用 720p 补帧，不用先等 10 秒失败
     /// 2026-11-23 B 站用户反馈：M1 Pro + macOS 27，1080p 补帧打开后只有 10 帧。Apple 论坛也有人实测 M1 Pro 低延迟补帧最大 720p，
     /// Console Link 等软件在 M1 Pro 上也只支持 720p。所以 M1 系列芯片一开始就用 720p 补帧；其他芯片补帧太慢时也会自动降到 720p（见 checkInterpSpeed）
-    var autoProc720 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 || App.isM1Family || SlowMemory.slow30
+    /// 2026-12-05 起先问系统最大补帧尺寸（InterpLimit）：系统说不到 1080p、或者没有这个查询（macOS 26 / 较早的 27.x）就直接 720p，不用先试 1080p 等 10 秒失败
+    var autoProc720 = InterpLimit.allows1080 != true || App.isM1Family || SlowMemory.slow30
     /// 为什么用 720p 补帧（状态里说明）
     var proc720Reason: String {
-        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 { return "（macOS 26 只支持 720p 补帧，升级到 macOS 27 可用 1080p）" }
+        if InterpLimit.allows1080 == nil && !manual1080 { return "（这个系统版本只支持 720p 补帧，升级到最新的 macOS 27 可用 1080p）" }
+        if InterpLimit.allows1080 == false { return "（系统报告这台 Mac 补帧最大 \(InterpLimit.probe?.dim ?? 0) 像素宽，用 720p）" }
         if App.isM1Family && !slowSwitched { return "（M1 系列芯片 1080p 补帧太慢，自动用 720p）" }
         if SlowMemory.slow30 && !slowSwitched { return "（上次测到这台 Mac 1080p 补帧太慢，直接用 720p）" }
         if slowSwitched { return "（1080p 补帧在这台 Mac 上太慢，自动改用 720p）" }
         return "（这台 Mac 上 1080p 补帧不可用，自动用 720p）"
     }
     var slowSwitched = false
+    var manual1080 = false   // 没有尺寸查询的系统上，用户手动选了「原分辨率」要试 1080p
     private var slowSeconds = 0
     static var isM1Family: Bool {
         var size = 0
@@ -175,6 +178,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             Log.write("FrameInterp 启动，日志：\(Log.path ?? "-")")
             Log.write("这台 Mac：\(App.machineInfo)")
             SlowMemory.logStatus()
+            Log.write("补帧最大尺寸：" + InterpLimit.describe)
             UpdateCheck.shared.start()   // 检查新版本（latest.json，GitHub / jsDelivr，读不到就跳过）
             buildMenus()
             makeWindow()
@@ -916,6 +920,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         let interpSize = interp.map { "\($0.width)×\($0.height)" } ?? "-"
         l.append("补帧：\(interpOn ? "开" : "关")，补帧尺寸 \(interpSize)，补帧分辨率设置 \(ires == 0 ? "原分辨率" : "\(ires)p")" + (autoProc720 ? proc720Reason : ""))
         l.append("补帧速度记录：\(SlowMemory.statusText)")
+        l.append("补帧最大尺寸：" + InterpLimit.describe)
         if !recentSnaps.isEmpty {
             let n = Double(recentSnaps.count)
             func avg(_ k: (StatsSnapshot) -> Double) -> String { String(format: "%.1f", recentSnaps.map(k).reduce(0, +) / n) }
@@ -941,9 +946,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
 
     func applyIres(_ h: Int) {
         // 2026-11-29：被记成"1080p 太慢"后，手动选「原分辨率」= 清掉记录、用 1080p 重新测（macOS 26 / M1 系列照旧只能 720p）
-        if h == 0, autoProc720, ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27, !App.isM1Family {
+        if h == 0, autoProc720, ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27, !App.isM1Family, InterpLimit.allows1080 != false {
             SlowMemory.clear()
             autoProc720 = false; slowSwitched = false
+            manual1080 = InterpLimit.allows1080 == nil   // 系统没给查询：试一次 1080p，失败会自动回 720p
             Log.write("手动选了原分辨率：清掉\"补帧太慢\"的记录，用 1080p 重新测")
             view?.flash("改回 1080p 补帧，重新测速度")
             ires = h; model.ires = h; model.saveTuning(); updateMenuState()

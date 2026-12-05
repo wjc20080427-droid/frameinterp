@@ -4,6 +4,12 @@
 #   ./make-app.sh keypad：测试版，再加「键盘当手柄」（FI_KEYPAD）。发布用的 DMG（make-release.sh）不带键盘手柄
 set -e
 cd "$(dirname "$0")"
+# 2026-12-05：Command Line Tools 27.2 的 macOS 27 SDK 里 SwiftUI 的 @State 变成了宏，宏插件（SwiftUIMacros）只有完整 Xcode 才带，
+# 只装命令行工具时用 27 SDK 编不过。这种情况下自动改用还装着的 26.x SDK（编译器还是新的）。装了完整 Xcode 就不用这样
+if [ -z "$SDKROOT" ] && ! find "$(xcrun --show-toolchain-path 2>/dev/null || echo /Library/Developer/CommandLineTools)" "$(dirname "$(xcrun --show-sdk-path)")/.." -iname '*SwiftUIMacros*' -print -quit 2>/dev/null | grep -q .; then
+  OLD_SDK=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.*.sdk 2>/dev/null | sort -V | tail -1)
+  if [ -n "$OLD_SDK" ]; then export SDKROOT="$OLD_SDK"; echo "用 $(basename "$OLD_SDK") 编译（命令行工具没有 SwiftUI 宏插件）"; fi
+fi
 if [ -d Vendor/WebRTC.xcframework ]; then
   if [ "$1" = "keypad" ]; then
     FI_XNATIVE=1 FI_KEYPAD=1 swift build -c release --scratch-path .build-test
@@ -56,7 +62,7 @@ cat > $APP/Contents/Info.plist <<'PLIST'
     <key>CFBundleDisplayName</key><string>FrameInterp</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleShortVersionString</key><string>2.6.3</string>
+    <key>CFBundleShortVersionString</key><string>2.6.4</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSHighResolutionCapable</key><true/>

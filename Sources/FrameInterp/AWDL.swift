@@ -1,5 +1,6 @@
 #if FI_XNATIVE
 import AppKit
+import Combine
 import SwiftUI
 
 // MARK: - 一键关 / 开 AWDL（2026-11-28）
