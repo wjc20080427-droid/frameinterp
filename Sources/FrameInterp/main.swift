@@ -72,6 +72,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
 
     var source: Source?
     var interpOn: Bool
+    var recentSnaps: [StatsSnapshot] = []   // 最近 10 秒的统计（诊断信息里取平均）
     var ires: Int                  // 补帧分辨率（0 = 原分辨率）
     /// 1080p 补帧在这台 Mac 上预热失败时自动改用 720p（2026-11-21：别人的 Mac 上报 -19730 "Processor is not initialized"）
     /// 网上多个项目实测：macOS 26.x 上 Apple 低延迟补帧最多处理 1280×720 的像素量（超了 startSession 不报错，process 报 -19730），
@@ -174,6 +175,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             Log.write("FrameInterp 启动，日志：\(Log.path ?? "-")")
             Log.write("这台 Mac：\(App.machineInfo)")
             SlowMemory.logStatus()
+            UpdateCheck.shared.start()   // 检查新版本（latest.json，GitHub / jsDelivr，读不到就跳过）
             buildMenus()
             makeWindow()
             bindModel()
@@ -211,6 +213,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         }
         // 测试用：FI_WINKIND=1 首页窗口卡片打开在"模拟器"页；FI_EMULIST=1 启动后打开支持的模拟器列表
         if let k = ProcessInfo.processInfo.environment["FI_WINKIND"].flatMap(Int.init) { model.streamTab = k; model.windowKind = k == 2 ? 1 : 0 }
+        // 测试：FI_DIAG=秒，过几秒把「复制诊断信息」的内容写进日志（不碰剪贴板）
+        if let t = ProcessInfo.processInfo.environment["FI_DIAG"].flatMap(Double.init) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { Log.write("诊断信息自测：\n" + self.diagnosticsText()) } }
+        }
         if ProcessInfo.processInfo.environment["FI_EMULIST"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { MainActor.assumeIsolated { self.model.showEmulatorList = true } }
         }
@@ -294,7 +300,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MainActor.assumeIsolated { WebSpike.run(mainWindow: self.window) } }
         }
         // 测试用：FI_SHOWSETTINGS=1 启动后打开设置栏（截图检查界面）
-        if ["1", "picture", "advanced"].contains(ProcessInfo.processInfo.environment["FI_SHOWSETTINGS"] ?? "") {
+        if ["1", "picture", "advanced", "status"].contains(ProcessInfo.processInfo.environment["FI_SHOWSETTINGS"] ?? "") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { MainActor.assumeIsolated { self.model.showSettings = true } }
         }
         // 测试用：环境变量 FI_PANELTEST=1 时每秒展开 / 收起设置栏一次，记录窗口和画面大小
@@ -532,6 +538,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             model.saveTuning()
             Log.write("采集帧率：\(fps)")
             if let s = source, case .device = s { Task { await self.switchTo(s, force: true) } }
+        }
+        model.onCopyDiagnostics = { [weak self] in
+            guard let self else { return }
+            let text = self.diagnosticsText()
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            Log.write("复制诊断信息：\n" + text)
+            self.view?.flash("诊断信息已复制，可以直接粘贴到评论或私信里")
         }
         model.onOpenLogs = {
             let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/FrameInterp")
@@ -871,6 +885,58 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         p.stillPassthrough = model.stillDirect
         for g in p.textGuards { g.enabled = model.subtitleGuard }
         Log.write("调节：重复帧 \(["宽松","标准","灵敏"][model.dupLevel])(thr \(d.thr), pct \(d.pct))，切镜头 \(["关闭","标准","灵敏"][model.cutLevel])，\(["低延迟","平衡","流畅"][model.smoothLevel])(队列 \(model.queueLimit))，太慢跳过 \(model.skipLate ? "开" : "关")，锐化 \(["关","柔和","标准","锐利","最锐"][model.sharpLevel])，补帧锐化 \(["关","只补帧","全部"][model.interpSharpLevel])，档位 \(["低延迟","平衡","质量","自定义"][model.preset])，MetalFX 放大 \(model.upscaleOn ? "开" : "关")")
+    }
+
+    /// 「复制诊断信息」：用户反馈问题时直接粘贴，不用找日志文件。不含账号、主机名这些个人信息
+    func diagnosticsText() -> String {
+        var l: [String] = []
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        l.append("FrameInterp \(ver) 诊断信息（\(DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .short))）")
+        l.append("Mac：\(App.machineInfo)")
+        if let sc = window?.screen ?? NSScreen.main {
+            let px = sc.convertRectToBacking(sc.frame).size
+            l.append("屏幕：\(Int(px.width))×\(Int(px.height))，\(sc.maximumFramesPerSecond)Hz\(model.isFullScreen ? "，全屏" : "")")
+        }
+        if let src = source {
+            let kind: String = {
+                switch src {
+                case .xbox: return "原生 Xbox 串流"
+                case .window, .iphone: return "串流 / 模拟器窗口"
+                case .test: return "测试图案"
+                default: return "采集卡"
+                }
+            }()
+            var name = src.label
+            if case .xbox = src { name = "Xbox 主机" }   // 主机名是用户自己起的，不写
+            l.append(name == kind ? "输入：\(kind)" : "输入：\(kind) · \(name)")
+            l.append("画面：" + model.inputDetail.replacingOccurrences(of: "\n", with: "；"))
+        } else {
+            l.append("输入：没有")
+        }
+        let interpSize = interp.map { "\($0.width)×\($0.height)" } ?? "-"
+        l.append("补帧：\(interpOn ? "开" : "关")，补帧尺寸 \(interpSize)，补帧分辨率设置 \(ires == 0 ? "原分辨率" : "\(ires)p")" + (autoProc720 ? proc720Reason : ""))
+        l.append("补帧速度记录：\(SlowMemory.statusText)")
+        if !recentSnaps.isEmpty {
+            let n = Double(recentSnaps.count)
+            func avg(_ k: (StatsSnapshot) -> Double) -> String { String(format: "%.1f", recentSnaps.map(k).reduce(0, +) / n) }
+            let mx = recentSnaps.map(\.interpMax).max() ?? 0
+            l.append("最近 \(recentSnaps.count) 秒平均：采集 \(avg { Double($0.capture) }) 帧/秒，游戏 \(avg { Double($0.unique) }) 帧/秒，显示 \(avg { Double($0.displayed) }) 帧/秒")
+            l.append("　补帧每帧 \(avg { $0.interpAvg })ms（最慢 \(String(format: "%.1f", mx))ms），程序内延迟 \(avg { $0.latency })ms，采集到程序 \(avg { $0.capDelay })ms")
+            let snaps = recentSnaps
+            let sum = { (k: (StatsSnapshot) -> Int) in snaps.map(k).reduce(0, +) }
+            l.append("　丢帧 \(sum { $0.drops + $0.failures })，太慢跳过 \(sum { $0.lateSkips })，切场景 \(sum { $0.cuts })，无需补 \(sum { $0.noNeed })，静止直通 \(sum { $0.stillDirect })")
+        } else {
+            l.append("统计：还没有画面")
+        }
+        l.append("调节：重复帧 \(["宽松","标准","灵敏"][model.dupLevel])，切镜头 \(["关","标准","灵敏"][model.cutLevel])，\(["低延迟","平衡","流畅"][model.smoothLevel])，锐化 \(["关","柔和","标准","锐利","最锐"][model.sharpLevel])，清晰放大 \(model.sharpScale ? "开" : "关")，字幕保护 \(model.subtitleGuard ? "开" : "关")")
+        let outs = model.audioOutputs.isEmpty ? AudioOutputs.list() : model.audioOutputs
+        let outName = model.audioOutID.isEmpty ? "系统默认" : (outs.first { $0.id == model.audioOutID }?.name ?? "选的设备已断开")
+        if case .device = source {
+            l.append("声音：\(model.audioOn ? "直通开" : "直通关")，输入 \(model.audioInActual.isEmpty ? "没配上采集卡的声卡" : model.audioInActual)，输出 \(outName)")
+        } else {
+            l.append("声音：不是采集卡输入，不用声音直通（输出 \(outName)）")
+        }
+        return l.joined(separator: "\n")
     }
 
     func applyIres(_ h: Int) {
@@ -1551,6 +1617,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             }
         }
         model.snap = snap
+        if snap.capture > 0 { recentSnaps.append(snap); if recentSnaps.count > 10 { recentSnaps.removeFirst() } }
         // 左上角浮窗：帧数 + 延迟（采集卡交给电脑 → 送上屏幕，不含采集卡本身和屏幕刷新）
         if model.showFPS {
             if pipeline != nil, snap.displayed > 0 {
@@ -1768,6 +1835,13 @@ enum SlowMemory {
         UserDefaults.standard.set(d, forKey: key)
     }
     /// 启动时记一行：有旧版本留下的记录就说明这次会重新测
+    /// 一句话说明现在的记录（诊断信息用）
+    static var statusText: String {
+        guard let d = UserDefaults.standard.dictionary(forKey: key) else { return "没有记录" }
+        if d["machine"] as? String != App.machineInfo || d["app"] as? String != appVersion { return "有旧记录（这次会重新测）" }
+        let parts = [(d["slow30"] as? Bool) == true ? "1080p 补帧慢，直接用 720p" : nil, (d["slowHi"] as? Bool) == true ? "60 → 120 跟不上" : nil].compactMap { $0 }
+        return parts.isEmpty ? "没有记录" : parts.joined(separator: "，")
+    }
     static func logStatus() {
         guard let d = UserDefaults.standard.dictionary(forKey: key) else { return }
         let app = d["app"] as? String ?? "2.6.1 之前"

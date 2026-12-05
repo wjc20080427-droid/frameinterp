@@ -14,3 +14,14 @@ rm -f "$OUT"
 hdiutil create -volname "FrameInterp $VER" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$OUT" > /dev/null
 rm -rf "$STAGE"
 echo "已生成 $OUT（$(du -h "$OUT" | cut -f1)）"
+# 检查更新用的 latest.json：版本号改成这次的（说明 notes_zh / notes_en 要手动写），提交推送后用户的程序就会提示新版本
+python3 - "$VER" <<'PY'
+import json, sys
+p = "latest.json"
+d = json.load(open(p, encoding="utf-8"))
+if d.get("version") != sys.argv[1]:
+    d["version"] = sys.argv[1]
+    json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    open(p, "a").write("\n")
+    print(f"latest.json 版本改成 {sys.argv[1]}（记得改说明、提交推送）")
+PY

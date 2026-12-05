@@ -191,6 +191,7 @@ final class UIModel: ObservableObject {
     var onFullScreen: () -> Void = {}
     var onRefresh: () -> Void = {}
     var onOpenLogs: () -> Void = {}
+    var onCopyDiagnostics: () -> Void = {}
     var onCaptureFps: (Int) -> Void = { _ in }
     var onCaptureMJPEG: (Bool) -> Void = { _ in }
     var onCaptureHeight: (Int) -> Void = { _ in }
@@ -317,6 +318,7 @@ struct TopBar: View {
                 Text("FrameInterp").font(.system(size: 14, weight: .bold)).tracking(0.3)
             }
             StatusPill(model: model)
+            UpdateBadge()
             Spacer(minLength: 12)
             if model.hasInput {
                 Text(model.inputName)
@@ -1273,10 +1275,10 @@ struct SettingsPanel: View {
                     pictureSection.id("picture")
                     displaySection
                     advancedSection.id("advanced")
-                    statusSection
+                    statusSection.id("status")
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 14)
+                .padding(.bottom, 70)   // 最下面留出底部工具栏的高度，不被挡住
                 .transaction { $0.animation = nil }
             }
             .scrollIndicators(.automatic)
@@ -1284,6 +1286,10 @@ struct SettingsPanel: View {
                 // 测试用：FI_SHOWSETTINGS=picture 打开时直接滚到画面设置（截图检查界面）
                 if ProcessInfo.processInfo.environment["FI_SHOWSETTINGS"] == "picture" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo("picture", anchor: .top) }
+                }
+                // FI_SHOWSETTINGS=status：滚到最下面的状态
+                if ProcessInfo.processInfo.environment["FI_SHOWSETTINGS"] == "status" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo("status", anchor: .center) }
                 }
                 // FI_SHOWSETTINGS=advanced：展开高级选项并滚过去
                 if ProcessInfo.processInfo.environment["FI_SHOWSETTINGS"] == "advanced" {
@@ -1611,10 +1617,12 @@ struct SettingsPanel: View {
                 }
                 .font(.system(size: 11).monospacedDigit())
             }
-            Button("打开日志文件夹") { model.onOpenLogs() }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.blue)
-                .padding(.top, 4)
+            HStack(spacing: 8) {
+                SmallButton(title: "复制诊断信息") { model.onCopyDiagnostics() }
+                SmallButton(title: "打开日志文件夹") { model.onOpenLogs() }
+            }
+            .padding(.top, 4)
+            Hint("遇到问题时点「复制诊断信息」，粘贴到评论或私信里就行（不含账号、主机名等个人信息）")
         }
     }
 
